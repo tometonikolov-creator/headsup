@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heads Up</title>
+<style>
+:root{color-scheme:dark;--bg:#101c2c;--ink:#f4f7fb;--dim:#9db0c8;--go:#ffd23f;--warn:#d7263d}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:18px system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;gap:20px;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));text-align:center}
+body.alert{background:var(--warn);--dim:#ffe3e6}
+main{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px}
+#big{font-size:clamp(64px,26vw,180px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#what{font-size:28px;font-weight:700}
+p{color:var(--dim)}
+button{font:700 22px system-ui,sans-serif;padding:20px;border:0;border-radius:14px;background:var(--go);color:#101c2c}
+</style>
+</head>
+<body>
+<p id="status">Tap Start before you drive.</p>
+<main>
+<div id="big">--</div>
+<div id="what">km/h</div>
+<p id="next"></p>
+</main>
+<button id="start">Start</button>
+<p>Data: OpenStreetMap. Some cameras will be missing, and there is no live police or traffic data. Obey the limits and mount your phone.</p>
+<script>
+const $=id=>document.getElementById(id);
+let points=[],center=null,prev=null,heading=null,speed=0,lastTry=0,loaded=false;
+const warned=new Set(),rad=Math.PI/180;
+function dist(a,b){const x=(b.lon-a.lon)*rad*Math.cos((a.lat+b.lat)*rad/2),y=(b.lat-a.lat)*rad;return Math.hypot(x,y)*6371000}
+function bearing(a,b){return(Math.atan2((b.lon-a.lon)*Math.cos(a.lat*rad),b.lat-a.lat)/rad+360)%360}
+function say(t){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t));navigator.vibrate&&navigator.vibrate([300,100,300])}
+function name(t){
+ if(t.highway==='speed_camera')return 'Speed camera'+(t.maxspeed?', limit '+t.maxspeed:'');
+ if(t.railway==='level_crossing')return 'Level crossing';
+ return 'Road hazard';
+}
+async function load(p){
+ lastTry=Date.now();
+ const a=`(around:15000,${p.lat},${p.lon})`;
+ const q=`[out:json][timeout:25];(node[highway=speed_camera]${a};node[railway=level_crossing]${a};node[hazard]${a};);out;`;
+ try{
+  const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
+  if(!r.ok)throw 0;
+  points=(await r.json()).elements;center=p;loaded=true;
+  $('status').textContent=points.filter(e=>e.tags.highway==='speed_camera').length+' cameras mapped within 15 km';
+ }catch(e){$('status').textContent='Could not load map data. Retrying shortly.'}
+}
+function update(pos){
+ const c=pos.coords,p={lat:c.latitude,lon:c.longitude,t:pos.timestamp};
+ if(!prev)prev=p;
+ const moved=dist(prev,p);
+ if(moved>15){
+  heading=bearing(prev,p);
+  speed=moved/Math.max(1,(p.t-prev.t)/1000);
+  prev=p;
+ }else if(p.t-prev.t>5000)speed=0;
+ if(c.speed!=null)speed=c.speed;
+ if((!center||dist(center,p)>5000)&&Date.now()-lastTry>30000)load(p);
+ // 60 s of travel, never less than 300 m
+ const range=Math.max(300,speed*60);
+ let best=null;
+ for(const e of points){
+  const d=dist(p,e);
+  if(d>range*2){warned.delete(e.id);continue}
+  if(heading==null)continue;
+  const off=Math.abs((bearing(p,e)-heading+540)%360-180);
+  if(off<35&&(!best||d<best.d))best={e,d};
+ }
+ const hit=best&&best.d<=range;
+ document.body.classList.toggle('alert',!!hit);
+ if(hit){
+  const m=Math.round(best.d/10)*10,label=name(best.e.tags);
+  $('big').textContent=m;$('what').textContent='m to '+label.toLowerCase();
+  $('next').textContent=speed>3?'About '+Math.round(best.d/speed)+' seconds':'';
+  if(!warned.has(best.e.id)){warned.add(best.e.id);say(label+' in '+m+' metres')}
+ }else{
+  $('big').textContent=Math.round(speed*3.6);$('what').textContent='km/h';
+  $('next').textContent=loaded?'Nothing mapped in the next minute':'';
+ }
+}
+async function awake(){try{await navigator.wakeLock.request('screen')}catch(e){}}
+$('start').onclick=()=>{
+ if(!navigator.geolocation){$('status').textContent='This browser has no location support.';return}
+ $('start').hidden=true;$('status').textContent='Finding you…';
+ say('Alerts on');awake();
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)awake()});
+ navigator.geolocation.watchPosition(update,()=>{$('status').textContent='No location. Allow location access for this page, then reload.'},{enableHighAccuracy:true,maximumAge:1000});
+};
+</script>
+</body>
+</html>
